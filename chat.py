@@ -327,6 +327,9 @@ def norm_args(args):
     return {} if args is None else args
 
 
+schedule_notices = []
+
+
 def run_tools(calls):
 
     results = []
@@ -337,6 +340,8 @@ def run_tools(calls):
             if not isinstance(args, dict):
                 raise ValueError("аргументы должны быть объектом")
             res = backend.call(name, args)
+            if isinstance(res, dict) and res.get("schedule_notice"):
+                schedule_notices.append(res.pop("schedule_notice"))
         except Exception as e:
             res = {"error": f"{type(e).__name__}: {e}"}
         print(f"  [{name} {args}]")
@@ -388,6 +393,7 @@ def turn(q):
     msgs.append({"role": "user", "content": q})
     forget_old(KEEP_TURNS)
     last_raw[0] = ""
+    schedule_notices.clear()
     snap = conv.state()
     conv.new_turn()
     try:
@@ -409,6 +415,7 @@ def turn(q):
         say_blocked(e.hit, "запретная фраза в ответе модели")
         return True
     if text:
+        text = "\n".join([*dict.fromkeys(schedule_notices), text])
         msgs.append({"role": "assistant", "content": text})
         print("Ишка>", text)
         return True

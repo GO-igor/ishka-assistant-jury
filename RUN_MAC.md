@@ -82,7 +82,7 @@ git clone https://github.com/GO-igor/ishka-assistant-jury.git
 cd ishka-assistant-jury
 python3 -m venv .venv
 source .venv/bin/activate
-pip install jinja2
+python -m pip install -r requirements.txt
 ```
 
 - Если Mac предложит установить «инструменты разработчика» (нужны для `git`), соглашайся и повтори команды после установки.
@@ -235,7 +235,7 @@ python diag_server.py --subgroup 2 --english "Аксёнова Н. В."
 
 Устанавливать ничего не нужно. Окно 1: шаг 4. Окно 2: шаг 6. Окно 3, если нужны уведомления в Telegram: «Уведомления в Telegram» в шаге 6. Те же шаги коротко, без установки, и подробная проверка «Умного старосты» собраны в [RUN_QUICK.md](RUN_QUICK.md).
 
-Если я написал, что обновил проект на GitHub, скачай обновления в окне 2: `cd ~/ishka-assistant-jury && git pull`, затем `source .venv/bin/activate && pip install jinja2`.
+Если я написал, что обновил проект на GitHub, скачай обновления в окне 2: `cd ~/ishka-assistant-jury && git pull`, затем `source .venv/bin/activate && python -m pip install -r requirements.txt`.
 
 ## Если что-то не так
 
@@ -252,7 +252,7 @@ python diag_server.py --subgroup 2 --english "Аксёнова Н. В."
 | `zsh: command not found: python` | не активировано окружение: `cd ~/ishka-assistant-jury && source .venv/bin/activate` |
 | `address already in use` | сервер уже запущен в другом окне; или запусти на другом порту: `--port 8081` и `python chat.py --url http://localhost:8081 ...` (так же `diag_server.py --url ...`) |
 | `[сервер ... не отвечает ...]` в chat.py | сервер в окне 1 не запущен или ещё грузится: дождись `server is listening` |
-| `ModuleNotFoundError: No module named 'jinja2'` | не активировано окружение или не установлен jinja2: `source .venv/bin/activate`, затем `pip install jinja2` |
+| `ModuleNotFoundError: No module named 'jinja2'` | не активировано окружение или не установлен jinja2: `source .venv/bin/activate`, затем `python -m pip install -r requirements.txt` |
 | хочу через Ollama | `pip install openai`, затем `python chat.py --api openai --url http://localhost:11434/v1 --name ishka ...` |
 | `Преподаватель английского не найден` | ФИО из списка в шаге 6, можно просто фамилию: `--english Аксёнова` |
 | первый ответ идёт 5–15 секунд | нормально: модель читает описание инструментов, дальше быстрее |

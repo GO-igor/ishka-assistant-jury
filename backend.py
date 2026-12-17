@@ -5,7 +5,7 @@ import re
 
 from campus import EVENTS, SESSION, Campus, walk_minutes
 from conversation import Conversation
-from dates import parse_day, with_words
+from dates import with_words
 from records import LIMITS, Records
 from starosta import POST_LIMIT, Starosta
 from university import University
@@ -31,18 +31,15 @@ class Backend(Campus, Records, Starosta, University):
         s = self.get_schedule(day)
         if "error" in s:
             return s
-        ls = self.lessons_on(parse_day(self.now, day))
-        for i in range(1, len(ls)):
-            a, b = ls[i - 1], ls[i]
+        lessons = s["lessons"]
+        for a, b in zip(lessons, lessons[1:]):
             if (
-                a["start"] != b["start"]
-                and a["building"]
-                and b["building"]
+                a["time"][:5] != b["time"][:5]
+                and a.get("building")
+                and b.get("building")
                 and a["building"] != b["building"]
             ):
-                s["lessons"][i]["walk_from_prev_minutes"] = walk_minutes(
-                    a["building"], b["building"]
-                )
+                b["walk_from_prev_minutes"] = walk_minutes(a["building"], b["building"])
         news = self.starosta_news()
         if news:
             s["from_starosta"] = news

@@ -4,6 +4,8 @@ import pathlib
 import re
 import unicodedata
 
+import tpu_schedule
+from store import group_key
 from dates import parse_day
 from guard import Guard
 
@@ -146,31 +148,36 @@ def route_to(b, room):
 
 
 class Campus:
-    def lessons_on(self, d: dt.date):
+    live_schedule = True
+
+    def _matches_profile(self, lesson):
         p = self.profile
+        if lesson["subgroup"] and p.get("subgroup") and lesson["subgroup"] != p["subgroup"]:
+            return False
+        if lesson["subject"] in ADAPT and not p.get("adaptation"):
+            return False
+        return not (
+            lesson["subject"] == "eng"
+            and p.get("english_teacher")
+            and lesson["teacher"]
+            and lesson["teacher"] != p["english_teacher"]
+        )
+
+    def lessons_on(self, d: dt.date):
         if d.isoformat() in HOLIDAYS:
             return []
-        res = []
-        for l in LESSONS:
-            if l["week"] != week_parity(d) or l["weekday"] != d.isoweekday():
-                continue
-            if l["subgroup"] and p.get("subgroup") and l["subgroup"] != p["subgroup"]:
-                continue
-            if l["subject"] in ADAPT and not p.get("adaptation"):
-                continue
-            if (
-                l["subject"] == "eng"
-                and p.get("english_teacher")
-                and l["teacher"] != p["english_teacher"]
-            ):
-                continue
-            res.append(l)
-        return sorted(res, key=lambda l: l["slot"])
+        week = week_parity(d)
+        lessons = [
+            l
+            for l in LESSONS
+            if l["week"] == week and l["weekday"] == d.isoweekday() and self._matches_profile(l)
+        ]
+        return sorted(lessons, key=lambda l: l["slot"])
 
     def _lesson_out(self, l):
         o = {
             "time": f"{l['start']}-{l['end']}",
-            "subject": SUBJECTS[l["subject"]]["name"],
+            "subject": l.get("name") or SUBJECTS[l["subject"]]["name"],
             "type": l["type"],
         }
         if l["building"]:
@@ -207,26 +214,77 @@ class Campus:
                     return self._at(d, l["start"])
         return None
 
+    def _tpu_lessons(self, day, entries):
+        result = []
+        local = [
+            l
+            for l in LESSONS
+            if l["weekday"] == day.isoweekday() and l["week"] == week_parity(day) and l["subgroup"]
+        ]
+        for entry in entries:
+            code = resolve_subject(entry["short"]) or resolve_subject(entry["name"])
+            lesson = dict(entry, subject=code)
+            if code and not lesson["subgroup"]:
+                matches = {
+                    l["subgroup"]
+                    for l in local
+                    if all(
+                        lesson[k] == l[k]
+                        for k in ("subject", "type", "start", "end", "teacher", "building", "room")
+                    )
+                }
+                if len(matches) == 1:
+                    lesson["subgroup"] = matches.pop()
+            if self._matches_profile(lesson):
+                result.append(lesson)
+        return result
+
+    def _schedule_source(self, day):
+        if not self.live_schedule:
+            return None, ""
+        guest = self.profile.get("guest") or not self.profile.get("group")
+        if not guest and group_key(self.profile["group"]) != tpu_schedule.GROUP:
+            return None, "Для этой группы доступно только местное расписание."
+        data, stale = tpu_schedule.schedule_for(day)
+        notices = [f"Расписание группы {tpu_schedule.GROUP}."] if guest else []
+        if data is None:
+            notices.append(
+                "Расписание ТПУ недоступно. Показываю местное расписание, возможны изменения."
+            )
+        elif stale:
+            notices.append(
+                "Не удалось обновить расписание ТПУ. Показываю сохранённую копию этой недели."
+            )
+        return data, " ".join(notices)
+
     def get_schedule(self, day="today"):
         try:
             d = parse_day(self.now, day)
-        except ValueError:
+        except (ValueError, OverflowError):
             return {"error": "bad_date"}
-        out = {
-            "date": d.isoformat(),
-            "weekday": WD_RU[d.weekday()],
-            "week": "нечётная" if week_parity(d) == "odd" else "чётная",
-            "lessons": [self._lesson_out(l) for l in self.lessons_on(d)],
-        }
-        if d.isoformat() in HOLIDAYS:
-            out["holiday"] = True
         p = self.profile
+        out = {"date": d.isoformat(), "weekday": WD_RU[d.weekday()]}
+        data, notice = self._schedule_source(d)
+        if notice:
+            out["schedule_notice"] = notice
+        if data is None:
+            lessons = self.lessons_on(d)
+            odd = week_parity(d) == "odd"
+            holiday = d.isoformat() in HOLIDAYS
+        else:
+            lessons = self._tpu_lessons(d, data["lessons"])
+            odd = tpu_schedule.academic_week(d)[1] % 2 == 1
+            holiday = data["holiday"]
+        out["week"] = "нечётная" if odd else "чётная"
+        out["lessons"] = [self._lesson_out(l) for l in lessons]
+        if holiday and not lessons:
+            out["holiday"] = True
         if p.get("subgroup") and p.get("english_teacher"):
             starts = [l["time"][:5] for l in out["lessons"]]
             for l in out["lessons"]:
                 if starts.count(l["time"][:5]) > 1:
                     l["overlap"] = True
-        if not p.get("english_teacher") and any(l["subject"] == "eng" for l in self.lessons_on(d)):
+        if not p.get("english_teacher") and any(l["subject"] == "eng" for l in lessons):
             out["note"] = (
                 "английский показан для всех групп: преподаватель студента не указан в профиле"
             )

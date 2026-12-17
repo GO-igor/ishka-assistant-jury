@@ -6,12 +6,17 @@ import re
 
 import paraphrase
 import prompt_format
-from backend import Backend
+from backend import Backend as ChatBackend
 from campus import EVENT_KINDS, HOLIDAYS, LESSONS, SUBJECTS, WD_RU, resolve_subject
 from conversation import _matches, _stems
 from dates import WEEKDAYS, date_words, remind_time, when_words
 from store import Store
 from university import PATH as UNIVERSITY_PATH
+
+
+class Backend(ChatBackend):
+    live_schedule = False
+
 
 rnd = random.Random(42)
 UNIVERSITY = json.load(open(UNIVERSITY_PATH, encoding="utf-8"))

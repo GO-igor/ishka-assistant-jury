@@ -157,7 +157,7 @@ vllm serve out/merged --served-model-name ishka --enable-auto-tool-choice --tool
 ## Шаг 5. Поговорить с моделью
 
 ```bash
-pip install jinja2
+python -m pip install -r requirements.txt
 python accounts.py add ivanov --group 8К51 --subgroup 2 --english Аксёнова  # один раз; без аккаунта — python chat.py --guest (Ишка не знает группу и преподавателей)
 python chat.py --login ivanov                                                # к llama.cpp на :8080, пароль спросит
 python chat.py --login ivanov --now "2026-10-06 12:10"                       # подменить время для проверки

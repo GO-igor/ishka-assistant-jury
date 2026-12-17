@@ -142,6 +142,8 @@ def brief_text(s):
         f"☀️ Доброе утро! Сегодня {WD[dt.date.fromisoformat(s['date']).weekday()]} "
         f"{dt.date.fromisoformat(s['date']):%d.%m}, {s['week']} неделя."
     ]
+    if s.get("schedule_notice"):
+        lines.append(s["schedule_notice"])
     if s.get("holiday"):
         lines.append("Нерабочий день, пар нет 🎉")
     elif s["lessons"]:
