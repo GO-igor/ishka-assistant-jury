@@ -1,6 +1,6 @@
 import datetime as dt
-
-from campus import SUBJECTS, resolve_subject
+import tpu_schedule
+from campus import SUBJECTS
 from conversation import Rec
 from dates import fmt, remind_time
 
@@ -30,23 +30,72 @@ class Records:
             else {"error": "not_logged_in"}
         )
 
-    def _recs(self, kind=None):
+    def _homework_times(self, code, created):
+        after = created
+        while True:
+            cls = self.next_class_of(code, after)
+            if cls is None:
+                return None
+            fire = dt.datetime.combine(cls.date() - dt.timedelta(days=1), HOMEWORK_EVENING)
+            if fire <= created:
+                fire = cls - dt.timedelta(hours=1)
+            if fire > created:
+                return cls, fire
+            after = cls
+
+    def _notes(self, *, refresh=True):
+        rows = self.store.notes(self.account_id)
+        if not self.uses_tpu or not refresh:
+            return rows
+        with tpu_schedule.query() as query:
+            for row in rows:
+                if not row.get("subject") or not row.get("class_at"):
+                    continue
+                created = dt.datetime.fromisoformat(row["created"])
+                if (self.now - created).days > 15:
+                    row["expired"] = True
+                    continue
+                before = query.missing
+                times = self._homework_times(row["subject"], created)
+                if query.missing != before:
+                    continue
+                if times is None:
+                    row["no_class"] = True
+                else:
+                    cls, fire = times
+                    row.update(class_at=fmt(cls), fire_at=fmt(fire))
+        return [r for r in rows if not r.get("expired")]
+
+    def _recs(self, kind=None, *, refresh=True):
 
         now, timed, notes = fmt(self.now), [], []
-        for r in self.store.notes(self.account_id):
+        for r in self._notes(refresh=refresh and kind != "note"):
             if r["fire_at"] is None:
                 notes.append(Rec(r["id"], {"text": r["text"]}, r["text"], None))
+            elif r.get("no_class"):
+                timed.append(
+                    Rec(
+                        r["id"],
+                        {
+                            "subject": subject_name(r["subject"]),
+                            "text": r["text"],
+                            "no_class": True,
+                        },
+                        r["text"],
+                        r["subject"],
+                    )
+                )
             elif r["fire_at"] > now:
                 o = {"text": r["text"]} if r["text"] else {}
                 if r["subject"]:
                     o |= {"subject": subject_name(r["subject"]), "class_at": r["class_at"]}
                 timed.append(Rec(r["id"], o | {"fire_at": r["fire_at"]}, r["text"], r["subject"]))
-        timed.sort(key=lambda r: (r.show["fire_at"], r.id))
+        timed.sort(key=lambda r: (r.show.get("fire_at", "9999"), r.id))
         return {"note": notes, "reminder": timed}.get(kind, timed + notes)
 
     def _notes_full(self, homework):
 
-        recs = [r for r in self._recs() if bool(r.code) == homework]
+        recs = [r for r in self._recs(refresh=homework) if bool(r.code) == homework]
         cap = self.limits["homework" if homework else "note"]
         if len(recs) >= cap:
             return {
@@ -79,20 +128,14 @@ class Records:
         err = self._login()
         if err:
             return err
-        code = resolve_subject(subject)
+        code = self._subject_code(subject)
         if not code:
             return {"error": "subject_not_found", "subject": subject}
-        name, after = SUBJECTS[code]["name"], self.now
-        while True:
-            cls = self.next_class_of(code, after)
-            if cls is None:
-                return {"error": "no_class", "subject": name}
-            fire = dt.datetime.combine(cls.date() - dt.timedelta(days=1), HOMEWORK_EVENING)
-            if fire <= self.now:
-                fire = cls - dt.timedelta(hours=1)
-            if fire > self.now:
-                break
-            after = cls
+        name = subject_name(code)
+        times = self._homework_times(code, self.now)
+        if times is None:
+            return {"error": "no_class", "subject": name}
+        cls, fire = times
         full = self._notes_full(homework=True)
         if full:
             return full
@@ -131,8 +174,8 @@ class Records:
             return []
         rows = [
             r
-            for r in self.store.notes(self.account_id)
-            if r["fire_at"] and r["fire_at"] <= fmt(self.now)
+            for r in self._notes()
+            if r["fire_at"] and not r.get("no_class") and r["fire_at"] <= fmt(self.now)
         ]
         if delete:
             self.store.delete_notes(self.account_id, [r["id"] for r in rows])

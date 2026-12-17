@@ -127,6 +127,8 @@ def walk_minutes(a, b):
 
 def lesson_days(ls):
 
+    if ls and "date" in ls[0]:
+        return list(dict.fromkeys(f"{WD_SHORT_RU[l['weekday'] - 1]} {l['date']:%d.%m}" for l in ls))
     weeks = {}
     for l in ls:
         weeks.setdefault(l["weekday"], set()).add(l["week"])
@@ -163,7 +165,14 @@ class Campus:
             and lesson["teacher"] != p["english_teacher"]
         )
 
-    def lessons_on(self, d: dt.date):
+    @property
+    def uses_tpu(self):
+        group = self.profile.get("group")
+        return self.live_schedule and (
+            not group or self.profile.get("guest") or group_key(group) == tpu_schedule.GROUP
+        )
+
+    def _local_lessons(self, d):
         if d.isoformat() in HOLIDAYS:
             return []
         week = week_parity(d)
@@ -173,6 +182,50 @@ class Campus:
             if l["week"] == week and l["weekday"] == d.isoweekday() and self._matches_profile(l)
         ]
         return sorted(lessons, key=lambda l: l["slot"])
+
+    def _source(self, day):
+        if not self.uses_tpu:
+            return None
+        data, stale = tpu_schedule.schedule_for(day)
+        guest = self.profile.get("guest") or not self.profile.get("group")
+        with tpu_schedule.query() as query:
+            query.record(data, stale, guest)
+        return data
+
+    def _day(self, d):
+        data = self._source(d)
+        if data is not None:
+            lessons = self._tpu_lessons(d, data["lessons"])
+            return lessons, data["holiday"], tpu_schedule.academic_week(d)[1] % 2 == 1
+        return self._local_lessons(d), d.isoformat() in HOLIDAYS, week_parity(d) == "odd"
+
+    def lessons_on(self, d: dt.date):
+        return self._day(d)[0]
+
+    def _catalog(self):
+        if not self.uses_tpu:
+            return LESSONS
+        first = tpu_schedule.monday(self.now.date())
+        found = []
+        available = False
+        with tpu_schedule.query():
+            for offset in range(14):
+                day = first + dt.timedelta(days=offset)
+                data = self._source(day)
+                if data is not None:
+                    available = True
+                    found.extend(self._tpu_lessons(day, data["lessons"], filtered=False))
+        return found if available else LESSONS
+
+    def _subject_code(self, subject):
+        code = resolve_subject(subject)
+        if code or not self.uses_tpu or not subject:
+            return code
+        key = str(subject).strip().casefold()
+        for lesson in self._catalog():
+            if key in (lesson.get("name", "").casefold(), lesson.get("short", "").casefold()):
+                return lesson["subject"]
+        return None
 
     def _lesson_out(self, l):
         o = {
@@ -214,7 +267,7 @@ class Campus:
                     return self._at(d, l["start"])
         return None
 
-    def _tpu_lessons(self, day, entries):
+    def _tpu_lessons(self, day, entries, filtered=True):
         result = []
         local = [
             l
@@ -223,7 +276,7 @@ class Campus:
         ]
         for entry in entries:
             code = resolve_subject(entry["short"]) or resolve_subject(entry["name"])
-            lesson = dict(entry, subject=code)
+            lesson = dict(entry, subject=code or entry["name"], date=day, weekday=day.isoweekday())
             if code and not lesson["subgroup"]:
                 matches = {
                     l["subgroup"]
@@ -235,27 +288,9 @@ class Campus:
                 }
                 if len(matches) == 1:
                     lesson["subgroup"] = matches.pop()
-            if self._matches_profile(lesson):
+            if not filtered or self._matches_profile(lesson):
                 result.append(lesson)
         return result
-
-    def _schedule_source(self, day):
-        if not self.live_schedule:
-            return None, ""
-        guest = self.profile.get("guest") or not self.profile.get("group")
-        if not guest and group_key(self.profile["group"]) != tpu_schedule.GROUP:
-            return None, "Для этой группы доступно только местное расписание."
-        data, stale = tpu_schedule.schedule_for(day)
-        notices = [f"Расписание группы {tpu_schedule.GROUP}."] if guest else []
-        if data is None:
-            notices.append(
-                "Расписание ТПУ недоступно. Показываю местное расписание, возможны изменения."
-            )
-        elif stale:
-            notices.append(
-                "Не удалось обновить расписание ТПУ. Показываю сохранённую копию этой недели."
-            )
-        return data, " ".join(notices)
 
     def get_schedule(self, day="today"):
         try:
@@ -264,17 +299,9 @@ class Campus:
             return {"error": "bad_date"}
         p = self.profile
         out = {"date": d.isoformat(), "weekday": WD_RU[d.weekday()]}
-        data, notice = self._schedule_source(d)
-        if notice:
-            out["schedule_notice"] = notice
-        if data is None:
-            lessons = self.lessons_on(d)
-            odd = week_parity(d) == "odd"
-            holiday = d.isoformat() in HOLIDAYS
-        else:
-            lessons = self._tpu_lessons(d, data["lessons"])
-            odd = tpu_schedule.academic_week(d)[1] % 2 == 1
-            holiday = data["holiday"]
+        lessons, holiday, odd = self._day(d)
+        if self.live_schedule and not self.uses_tpu:
+            out["schedule_notice"] = "Для этой группы доступно только местное расписание."
         out["week"] = "нечётная" if odd else "чётная"
         out["lessons"] = [self._lesson_out(l) for l in lessons]
         if holiday and not lessons:
@@ -296,13 +323,21 @@ class Campus:
         if room and not any(c.isdigit() for c in room):
             if subject or resolve_subject(room):
                 return self.subject_rooms(subject or room, building, from_building)
+            if self.uses_tpu and self._subject_code(room):
+                return self.subject_rooms(room, building, from_building)
             if resolve_building(building) is None:
                 return {"error": "room_not_found"}
         if subject and not room:
             return self.subject_rooms(subject, building, from_building)
         b = resolve_building(building)
         if b is None and room:
-            cands = {l["building"] for l in LESSONS if l["room"] == room}
+            cands = {
+                l["building"]
+                for l in self._catalog()
+                if l["room"] == room
+                and l["building"]
+                and (not self.uses_tpu or self._matches_profile(l))
+            }
             if len(cands) == 1:
                 b = cands.pop()
             elif len(cands) > 1:
@@ -313,10 +348,11 @@ class Campus:
                 if subject
                 else {"error": "room_not_found"}
             )
+        details = BUILDINGS.get(b, {})
         out = {
             "building": b,
-            "building_name": BUILDINGS[b]["name"],
-            "address": BUILDINGS[b]["address"],
+            "building_name": details.get("name", b),
+            "address": details.get("address"),
         }
         if room:
             out["room"] = room
@@ -328,15 +364,16 @@ class Campus:
 
     def subject_rooms(self, subject, building=None, from_building=None):
 
-        code = resolve_subject(subject)
+        code = self._subject_code(subject)
         if not code:
             return {"error": "subject_not_found"}
-        p, name = self.profile, SUBJECTS[code]["name"]
+        p, name = self.profile, SUBJECTS.get(code, {}).get("name", code)
         mine = [
             l
-            for l in LESSONS
+            for l in self._catalog()
             if l["subject"] == code
             and l["building"]
+            and l["room"]
             and not (l["subgroup"] and p.get("subgroup") and l["subgroup"] != p["subgroup"])
             and not (
                 code == "eng" and p.get("english_teacher") and l["teacher"] != p["english_teacher"]
@@ -356,7 +393,7 @@ class Campus:
         for l in sorted(
             mine,
             key=lambda l: (
-                ("ЛК", "ПР", "ЛБ").index(l["type"]),
+                {"ЛК": 0, "ПР": 1, "ЛБ": 2}.get(l["type"], 3),
                 l["building"],
                 l["subgroup"] or 0,
                 l["room"],
@@ -365,10 +402,11 @@ class Campus:
             by_room.setdefault((l["building"], l["room"]), []).append(l)
         fb, rooms = resolve_building(from_building), []
         for (bc, room), ls in by_room.items():
+            details = BUILDINGS.get(bc, {})
             r = {
                 "building": bc,
-                "building_name": BUILDINGS[bc]["name"],
-                "address": BUILDINGS[bc]["address"],
+                "building_name": details.get("name", bc),
+                "address": details.get("address"),
                 "room": room,
                 "types": list(dict.fromkeys(l["type"] for l in ls)),
                 "days": lesson_days(ls),
@@ -414,16 +452,22 @@ class Campus:
         return None
 
     def get_teacher(self, subject, lesson_type="любой"):
-        code = resolve_subject(subject)
+        code = self._subject_code(subject)
         if not code:
             return {"error": "subject_not_found"}
         names = {"ЛК": "лекция", "ПР": "практика", "ЛБ": "лабораторная"}
         by_type = {}
-        for l in LESSONS:
+        for l in self._catalog():
+            if (
+                self.uses_tpu
+                and l["subgroup"]
+                and self.profile.get("subgroup") not in (None, l["subgroup"])
+            ):
+                continue
             if (
                 l["subject"] == code
                 and l["teacher"]
-                and lesson_type in ("любой", None, names[l["type"]])
+                and lesson_type in ("любой", None, names.get(l["type"]))
             ):
                 if (
                     code == "eng"
@@ -431,22 +475,24 @@ class Campus:
                     and l["teacher"] != self.profile["english_teacher"]
                 ):
                     continue
-                key = {"ЛК": "лекции", "ПР": "практики", "ЛБ": "лабораторные"}[l["type"]]
+                key = {"ЛК": "лекции", "ПР": "практики", "ЛБ": "лабораторные"}.get(
+                    l["type"], l["type"]
+                )
                 by_type.setdefault(key, set()).add(l["teacher"])
         return {
-            "subject": SUBJECTS[code]["name"],
+            "subject": SUBJECTS.get(code, {}).get("name", code),
             "teachers": {k: sorted(v) for k, v in by_type.items()},
         }
 
     def check_travel_time(self, from_building, to_room=None, to_building=None):
         fb = resolve_building(from_building)
-        d, l = self.next_lesson()
         if to_building or to_room:
             tb = self.find_room(to_room, to_building).get("building") or resolve_building(
                 to_building
             )
             target, start = {"room": to_room, "building": tb}, None
         else:
+            d, l = self.next_lesson()
             if l is None:
                 return {"error": "no_next_lesson"}
             if d != self.now.date():
@@ -477,8 +523,9 @@ class Campus:
             return {"error": "building_unknown"}
         places = FOOD.get(b, [])
         out = {"building": b, "places": places}
-        d, nl = self.next_lesson()
-        if nl and d == self.now.date():
+        d = self.now.date()
+        nl = next((l for l in self.lessons_on(d) if self._at(d, l["start"]) > self.now), None)
+        if nl:
             last = self.current_or_last()
             free_from = max(self.now, self._at(d, last["end"])) if last else self.now
             brk = int((self._at(d, nl["start"]) - free_from).total_seconds() // 60)

@@ -3,6 +3,7 @@ import json
 import pathlib
 import re
 
+import tpu_schedule
 from campus import EVENTS, SESSION, Campus, walk_minutes
 from conversation import Conversation
 from dates import with_words
@@ -44,7 +45,8 @@ class Backend(Campus, Records, Starosta, University):
         if news:
             s["from_starosta"] = news
         if not self._login():
-            reminders = self.conv.numbered("notes", self._recs("reminder"))
+            active = [r for r in self._recs("reminder") if not r.show.get("no_class")]
+            reminders = self.conv.numbered("notes", active)
             if reminders:
                 s["reminders"] = reminders
         return s
@@ -65,7 +67,10 @@ def _with_words(tool):
 
     @functools.wraps(tool)
     def run(self, *a, **kw):
-        return with_words(tool(self, *a, **kw), self.now)
+        with tpu_schedule.query() as query:
+            result = tool(self, *a, **kw)
+            query.annotate(result)
+            return with_words(result, self.now)
 
     return run
 

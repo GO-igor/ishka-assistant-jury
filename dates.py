@@ -102,6 +102,11 @@ def remind_time(now, in_minutes=None, in_hours=None, in_days=None, at=None):
     return (fire, None) if fire > now else (None, "time_in_past")
 
 
+def when(s):
+    d = dt.datetime.fromisoformat(s)
+    return f"{WD_SHORT[d.weekday()]} {d:%d.%m}" + (f" в {d:%H:%M}" if " " in s else "")
+
+
 def date_words(d: dt.date) -> str:
 
     return f"{d.day} {MONTHS_GEN[d.month - 1]}"

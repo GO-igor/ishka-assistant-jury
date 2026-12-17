@@ -8,6 +8,17 @@ import secrets
 import sqlite3
 import unicodedata
 
+from tpu_schedule import GROUP as TPU_GROUP
+
+POST_EXPIRY = """CASE
+    WHEN grp = ? AND kind = 'homework' AND json_extract(data, '$.code') IS NOT NULL THEN
+        CASE json_extract(data, '$.spec')
+            WHEN 'next_class' THEN date(created, '+14 days') || ' 23:59'
+            ELSE substr(until, 1, 10) || ' 23:59'
+        END
+    ELSE until
+END"""
+
 DEFAULT_DB = pathlib.Path(__file__).parent / "db" / "ishka.sqlite"
 ROLES = ("student", "starosta")
 KINDS = ("announcement", "homework")
@@ -423,7 +434,9 @@ class Store:
 
     def purge_posts(self, now):
 
-        n = self.db.execute("DELETE FROM group_posts WHERE until < ?", (now,)).rowcount
+        n = self.db.execute(
+            f"DELETE FROM group_posts WHERE {POST_EXPIRY} < ?", (TPU_GROUP, now)
+        ).rowcount
         self.db.commit()
         return n
 
@@ -443,8 +456,8 @@ class Store:
 
         q, args = "SELECT * FROM group_posts WHERE grp = ?", [group_key(group)]
         if after:
-            q += " AND until >= ?"
-            args.append(after)
+            q += f" AND {POST_EXPIRY} >= ?"
+            args.extend((TPU_GROUP, after))
         if subgroup:
             q += " AND (subgroup IS NULL OR subgroup = ?)"
             args.append(subgroup)
@@ -496,7 +509,11 @@ class Store:
     def purge_notes(self, now):
 
         n = self.db.execute(
-            "DELETE FROM notes WHERE fire_at IS NOT NULL AND fire_at < ?", (now,)
+            """DELETE FROM notes WHERE fire_at < ? AND (
+                subject IS NULL OR date(created, '+15 days') < date(?)
+                OR account_id NOT IN (SELECT id FROM accounts WHERE grp = ?)
+            )""",
+            (now, now, TPU_GROUP),
         ).rowcount
         self.db.commit()
         return n

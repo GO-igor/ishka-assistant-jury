@@ -340,6 +340,8 @@ def run_tools(calls):
             if not isinstance(args, dict):
                 raise ValueError("аргументы должны быть объектом")
             res = backend.call(name, args)
+            if isinstance(res, dict):
+                res.pop("schedule_fresh", None)
             if isinstance(res, dict) and res.get("schedule_notice"):
                 schedule_notices.append(res.pop("schedule_notice"))
         except Exception as e:

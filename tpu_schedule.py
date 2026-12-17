@@ -12,7 +12,8 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 GROUP = "8К64"
@@ -245,9 +246,57 @@ def _cached_week(first):
         return json.loads(data) if data else None, updated != attempted
 
 
+class ScheduleQuery:
+    def __init__(self):
+        self.weeks = {}
+        self.used = False
+        self.missing = 0
+        self.stale = False
+        self.notices = {}
+
+    def record(self, data, stale, guest):
+        self.used = True
+        if guest:
+            self.notices[f"Расписание группы {GROUP}."] = None
+        if data is None or stale:
+            self.stale = True
+            if data is None:
+                self.missing += 1
+                self.notices["Расписание ТПУ недоступно. Показываю местное расписание, возможны изменения."] = None
+            else:
+                self.notices["Не удалось обновить расписание ТПУ. Показываю сохранённую копию этой недели."] = None
+
+    def annotate(self, result):
+        if self.used and isinstance(result, dict):
+            result["schedule_fresh"] = not self.stale and "error" not in result
+            if self.notices:
+                result["schedule_notice"] = " ".join(self.notices)
+
+
+_active = ContextVar("tpu_schedule_query", default=None)
+
+
+@contextmanager
+def query():
+    current = _active.get()
+    if current is not None:
+        yield current
+        return
+    current = ScheduleQuery()
+    token = _active.set(current)
+    try:
+        yield current
+    finally:
+        _active.reset(token)
+
+
 def schedule_for(day):
     try:
-        days, stale = _cached_week(monday(day))
+        with query() as current:
+            first = monday(day)
+            if first not in current.weeks:
+                current.weeks[first] = _cached_week(first)
+            days, stale = current.weeks[first]
         if days is not None:
             result = days[day.weekday()]
             if isinstance(result, dict) and isinstance(result.get("lessons"), list):

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 from backend import Backend
-from dates import fmt
+from dates import fmt, when
 from records import reminder_line
 from store import DEFAULT_DB, Store, login_key
 
@@ -119,23 +119,6 @@ class DryRun:
         print(f"→ {chat_id}: {text}\n")
 
 
-def when(s):
-
-    d = dt.datetime.fromisoformat(s if " " in s else s + " 00:00")
-    return f"{WD[d.weekday()]} {d:%d.%m}" + (f" в {d:%H:%M}" if " " in s else "")
-
-
-def post_text(p, due=None):
-
-    if p["kind"] == "homework":
-        return f"📚 Староста задал Д/З по предмету «{p['subject']}»: {p['task']}" + (
-            f" (к {when(due or p['due'])})"
-        )
-    return f"📢 Объявление от старосты: {p['text']}" + (
-        f" ({when(p['at'])})" if p.get("at") else ""
-    )
-
-
 def brief_text(s):
 
     lines = [
@@ -224,16 +207,8 @@ def _tick_account(store, tg, now, acc, brief, save):
     out = []
     for r in b.due_reminders(delete=False):
         out.append((reminder_line(r), ("note", r["id"])))
-    done = store.sent_posts(acc["id"])
-    for p in b._posts():
-        if p["id"] in done or p["author_id"] == acc["id"] or p["created"] < (acc["tg_since"] or ""):
-            continue
-        due = None
-        if p["kind"] == "homework":
-            due = b._post_due(p)
-            if (due <= now_s) if " " in due else (due < today):
-                continue
-        out.append((post_text(p, due), ("post", p["id"])))
+    for post_id, text in b.post_notifications(store.sent_posts(acc["id"]), since=acc["tg_since"]):
+        out.append((text, ("post", post_id)))
     if brief and BRIEF_FROM <= now.time() < BRIEF_TO and acc["brief_date"] != today:
         s = b.get_daily_brief("today")
         out.append((None if "error" in s else brief_text(s), ("brief", today)))
